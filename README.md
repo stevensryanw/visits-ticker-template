@@ -1,6 +1,6 @@
 # Visits ticker Worker
 
-A Cloudflare Worker that collects 24-hour and 7-day visits, and AI crawler requests, for the sites in your Cloudflare account. A small desk display reads them.
+A Cloudflare Worker that collects visits and AI crawler requests for the sites in your Cloudflare account: the last 24 hours and 7 days, and saved daily totals for up to 90 days. A small desk display reads them.
 
 Set it up from the display's setup page: hold one button for 10 seconds and scan the code. The page gives you the two values that Cloudflare asks for:
 

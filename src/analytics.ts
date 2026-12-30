@@ -1,4 +1,4 @@
-import { windows, type ZoneVisits } from "./summary";
+import type { Window, ZoneVisits } from "./summary";
 
 const API = "https://api.cloudflare.com/client/v4";
 const ZONES_PER_QUERY = 10; // Cloudflare's limit
@@ -20,10 +20,10 @@ type ZonesReply = {
   result: { id: string; name: string; account: { id: string } }[] | null;
   result_info?: { total_pages: number };
 };
-type Window = { sum: { visits: number } }[];
+type Visits = { sum: { visits: number } }[];
 type Requests = { count: number }[];
 type GraphReply = {
-  data: { viewer: { accounts: { zones: { zoneTag: string; w: Window; a: Requests }[] }[] } } | null;
+  data: { viewer: { accounts: { zones: { zoneTag: string; w: Visits; a: Requests }[] }[] } } | null;
   errors: { message: string }[] | null;
 };
 
@@ -43,7 +43,7 @@ export async function listZones(token: string): Promise<Zone[]> {
 }
 
 /** Visits and AI requests in one window. Cloudflare limits sites times numbers per request, so each day is asked separately. */
-function dayQuery({ start, end }: { start: string; end: string }): string {
+function dayQuery({ start, end }: Window): string {
   const when = `datetime_geq: "${start}", datetime_lt: "${end}", requestSource: "eyeball"`;
   // A list of zones has to sit inside the account that owns them.
   return `query Visits($account: string!, $zones: [string!]!) {
@@ -84,8 +84,9 @@ async function fetchDay(token: string, batch: Zone[], query: string): Promise<Da
   });
 }
 
-export async function fetchVisits(token: string, zones: Zone[], nowMs: number): Promise<ZoneVisits[]> {
-  const queries = windows(nowMs).map(dayQuery);
+/** Each site's numbers for each of `times`, in the same order. */
+export async function fetchVisits(token: string, zones: Zone[], times: Window[]): Promise<ZoneVisits[]> {
+  const queries = times.map(dayQuery);
   for (let size = ZONES_PER_QUERY; ; size = Math.floor(size / 2)) {
     const groups = batches(zones, size);
     if (!groups.length) return [];

@@ -1,5 +1,6 @@
 import { fetchVisits, listZones } from "./analytics";
-import { buildSummary, chosenZones, listSites, type Saved } from "./summary";
+import { buildHistory, HISTORY_KEY, isView, updateHistory, type History } from "./history";
+import { buildSummary, chosenZones, listSites, windows, type Saved } from "./summary";
 
 const CACHE_KEY = "latest";
 const FRESH_MS = 300_000;
@@ -66,7 +67,7 @@ async function refresh(env: Env, saved: Saved | null, now: number): Promise<Save
     // Saved sites are in the order they were updated, so new ones go first, then the oldest.
     const turn = new Map(saved?.zones.map(({ name }, i) => [name, i]));
     const due = [...zones].sort((a, b) => (turn.get(a.name) ?? -1) - (turn.get(b.name) ?? -1)).slice(0, SITES_PER_REFRESH);
-    const updated = await fetchVisits(env.CF_API_TOKEN, due, now);
+    const updated = await fetchVisits(env.CF_API_TOKEN, due, windows(now));
     const waiting = new Set(zones.filter((zone) => !due.includes(zone)).map(({ name }) => name));
     fresh = { at: now, zones: [...(saved?.zones.filter(({ name }) => waiting.has(name)) ?? []), ...updated] };
   } catch (error) {
@@ -84,7 +85,7 @@ async function refresh(env: Env, saved: Saved | null, now: number): Promise<Save
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const { pathname, host } = new URL(request.url);
+    const { pathname, host, searchParams } = new URL(request.url);
     const nonce = request.headers.get("X-Nonce") ?? "";
     if (pathname === "/hello" && request.method === "GET" && env.DEVICE_KEY && /^[0-9a-f]{32}$/.test(nonce))
       return new Response(await proof(env.DEVICE_KEY, host, nonce), { headers: { "Cache-Control": "no-store" } });
@@ -93,6 +94,14 @@ export default {
     if (request.method !== "GET") return reply({ error: "Use GET" }, 405);
     if (pathname !== "/" && pathname !== "/sites") return reply({ error: "Not found" }, 404);
 
+    const view = searchParams.get("view");
+    if (pathname === "/" && view !== null) {
+      if (!isView(view)) return reply({ error: "Unknown view" }, 400);
+      const history = await env.CACHE.get<History>(HISTORY_KEY, "json").catch(() => null);
+      const summary = buildHistory(history, view, request.headers.get("X-Sites"), Date.now(), timeZone(request));
+      return summary ? reply(summary) : reply({ error: "Still collecting history" }, 503);
+    }
+
     const found = await visits(env, ctx);
     if (typeof found === "string") return reply({ error: found }, 503);
     const { at, zones } = found.saved;
@@ -100,5 +109,9 @@ export default {
     // The display sends its choice each time, so a change shows at once.
     const chosen = chosenZones(zones, request.headers.get("X-Sites"));
     return reply({ ...buildSummary(chosen, at, timeZone(request)), stale: found.stale });
+  },
+
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    await updateHistory(env, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;

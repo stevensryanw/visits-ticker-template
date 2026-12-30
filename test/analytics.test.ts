@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchVisits, listZones, type Zone } from "../src/analytics";
+import { windows } from "../src/summary";
 
 const NOW = Date.parse("2026-12-29T14:03:20Z");
 const zone = (i: number, accountId = "acc"): Zone => ({ id: `z${i}`, name: `s${i}.com`, accountId });
@@ -51,14 +52,14 @@ describe("fetchVisits", () => {
   it("asks for one day of at most 10 zones at a time", async () => {
     const calls = mockFetch(answerAll);
     const zones = Array.from({ length: 12 }, (_, i) => zone(i));
-    expect(await fetchVisits("tok", zones, NOW)).toHaveLength(12);
+    expect(await fetchVisits("tok", zones, windows(NOW))).toHaveLength(12);
     expect(sizes(calls).sort()).toEqual([...Array(7).fill(10), ...Array(7).fill(2)]);
     for (const { body } of calls) expect(body!.query.match(/httpRequestsAdaptiveGroups/g)).toHaveLength(2);
   });
 
   it("asks for each account separately", async () => {
     const calls = mockFetch(answerAll);
-    await fetchVisits("tok", [zone(1, "a"), zone(2, "b"), zone(3, "a")], NOW);
+    await fetchVisits("tok", [zone(1, "a"), zone(2, "b"), zone(3, "a")], windows(NOW));
     const asked = new Set(calls.map((c) => JSON.stringify([c.body!.variables.account, c.body!.variables.zones])));
     expect(asked).toEqual(new Set(['["a",["z1","z3"]]', '["b",["z2"]]']));
   });
@@ -70,7 +71,7 @@ describe("fetchVisits", () => {
       "2026-12-29T14:00:00.000Z": { w: [{ sum: { visits: 9 } }], a: [{ count: 8 }] },
     };
     const calls = mockFetch(({ body }) => graph([{ ...quiet("z1"), ...days[/datetime_lt: "([^"]+)"/.exec(body!.query)![1]!] }]));
-    expect(await fetchVisits("tok", [zone(1)], NOW)).toEqual([{ name: "s1.com", days: [0, 0, 0, 0, 0, 7, 9], ai: [0, 0, 0, 0, 2, 0, 8] }]);
+    expect(await fetchVisits("tok", [zone(1)], windows(NOW))).toEqual([{ name: "s1.com", days: [0, 0, 0, 0, 0, 7, 9], ai: [0, 0, 0, 0, 2, 0, 8] }]);
     const { query } = calls.find((c) => c.body!.query.includes('datetime_lt: "2026-12-29T14:00:00.000Z"'))!.body!;
     expect(query).toContain('requestSource: "eyeball"');
     const ai = query.split("\n").find((line) => line.includes("a: "))!;
@@ -88,23 +89,23 @@ describe("fetchVisits", () => {
       if (zones.length > 5) return Response.json({ data: null, errors: [{ message: tooMuch }] }, { status });
       return Response.json(graph(zones.map(quiet)));
     });
-    expect(await fetchVisits("tok", Array.from({ length: 10 }, (_, i) => zone(i)), NOW)).toHaveLength(10);
+    expect(await fetchVisits("tok", Array.from({ length: 10 }, (_, i) => zone(i)), windows(NOW))).toHaveLength(10);
     expect(calls).toEqual([10, ...Array(14).fill(5)]);
   });
 
   it("throws on any query error, even with some data", async () => {
     mockFetch(() => ({ ...graph([quiet("z1")]), errors: [{ message: "over budget" }] }));
-    await expect(fetchVisits("tok", [zone(1)], NOW)).rejects.toThrow("over budget");
+    await expect(fetchVisits("tok", [zone(1)], windows(NOW))).rejects.toThrow("over budget");
   });
 
   it("throws when a requested zone is missing", async () => {
     mockFetch(() => graph([quiet("z1")]));
-    await expect(fetchVisits("tok", [zone(1), zone(2)], NOW)).rejects.toThrow("s2.com");
+    await expect(fetchVisits("tok", [zone(1), zone(2)], windows(NOW))).rejects.toThrow("s2.com");
   });
 
   it("makes no call without zones", async () => {
     const calls = mockFetch(answerAll);
-    expect(await fetchVisits("tok", [], NOW)).toEqual([]);
+    expect(await fetchVisits("tok", [], windows(NOW))).toEqual([]);
     expect(calls).toHaveLength(0);
   });
 });

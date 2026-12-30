@@ -7,5 +7,7 @@
   "preview_urls": false,
   // Wrangler creates this namespace on the first deploy.
   "kv_namespaces": [{ "binding": "CACHE" }],
+  // Saves each day's totals for the longer graphs. Most runs find nothing to do.
+  "triggers": { "crons": ["*/15 * * * *"] },
   "secrets": { "required": ["CF_API_TOKEN", "DEVICE_KEY"] }
 }
