@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local runs. Never commit .dev.vars.
+# Read-only token: Zone > Zone > Read, and Zone > Analytics > Read.
+CF_API_TOKEN=
+# Generate with: openssl rand -hex 32
+DEVICE_KEY=

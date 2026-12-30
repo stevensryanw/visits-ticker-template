@@ -1,0 +1,92 @@
+import { fetchVisits, listZones } from "./analytics";
+import { buildSummary, chosenZones, listSites, type Saved } from "./summary";
+
+const CACHE_KEY = "latest";
+const FRESH_MS = 300_000;
+// Cloudflare allows 300 queries per 5 minutes, and each site takes 14. More sites take turns.
+const SITES_PER_REFRESH = 20;
+
+async function sameKey(given: string, wanted: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  // Hashing first gives both the same length, which timingSafeEqual needs.
+  const [a, b] = await Promise.all([given, wanted].map((s) => crypto.subtle.digest("SHA-256", encoder.encode(s))));
+  return crypto.subtle.timingSafeEqual(a!, b!);
+}
+
+/** Shows that this Worker knows the key, so the display can check before sending it. The address stops others passing it on. */
+async function proof(key: string, host: string, nonce: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const secret = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", secret, encoder.encode(`visits-ticker:${host}:${nonce}`));
+  return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const reply = (body: object, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+const HELLO = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visits ticker</title><body style="font:17px system-ui;max-width:28rem;margin:auto;padding:20px;color-scheme:light dark">
+<h1>Your ticker's Worker is running</h1><p>Copy this page's address into the setup page on your ticker.</p></html>`;
+
+function refuse(request: Request): Response {
+  if (!request.headers.get("Accept")?.includes("text/html")) return reply({ error: "Wrong key" }, 401);
+  return new Response(HELLO, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+/** Numbers up to 5 minutes old, or older ones marked stale, or null. */
+async function visits(env: Env, ctx: ExecutionContext): Promise<{ saved: Saved; stale: boolean } | null> {
+  const now = Date.now();
+  const saved = await env.CACHE.get<Saved>(CACHE_KEY, "json").catch((error: unknown) => {
+    console.error("Reading saved numbers failed", error instanceof Error ? error.message : "");
+    return null;
+  });
+  if (saved && now - saved.at < FRESH_MS) return { saved, stale: false };
+
+  const work = refresh(env, saved, now);
+  ctx.waitUntil(work);  // so the numbers are there next time, even if the display stops waiting
+  const fresh = await work;
+  if (fresh) return { saved: fresh, stale: false };
+  return saved && { saved, stale: true };
+}
+
+async function refresh(env: Env, saved: Saved | null, now: number): Promise<Saved | null> {
+  let fresh: Saved;
+  try {
+    const zones = await listZones(env.CF_API_TOKEN);
+    // Saved sites are in the order they were updated, so new ones go first, then the oldest.
+    const turn = new Map(saved?.zones.map(({ name }, i) => [name, i]));
+    const due = [...zones].sort((a, b) => (turn.get(a.name) ?? -1) - (turn.get(b.name) ?? -1)).slice(0, SITES_PER_REFRESH);
+    const updated = await fetchVisits(env.CF_API_TOKEN, due, now);
+    const waiting = new Set(zones.filter((zone) => !due.includes(zone)).map(({ name }) => name));
+    fresh = { at: now, zones: [...(saved?.zones.filter(({ name }) => waiting.has(name)) ?? []), ...updated] };
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Unknown error");
+    return null;
+  }
+  try {
+    await env.CACHE.put(CACHE_KEY, JSON.stringify(fresh));
+  } catch (error) {
+    console.error("Saving failed", error instanceof Error ? error.message : "");
+  }
+  return fresh;
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const { pathname, host } = new URL(request.url);
+    const nonce = request.headers.get("X-Nonce") ?? "";
+    if (pathname === "/hello" && request.method === "GET" && env.DEVICE_KEY && /^[0-9a-f]{32}$/.test(nonce))
+      return new Response(await proof(env.DEVICE_KEY, host, nonce), { headers: { "Cache-Control": "no-store" } });
+    const given = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    if (!env.DEVICE_KEY || !(await sameKey(given, env.DEVICE_KEY))) return refuse(request);
+    if (request.method !== "GET") return reply({ error: "Use GET" }, 405);
+    if (pathname !== "/" && pathname !== "/sites") return reply({ error: "Not found" }, 404);
+
+    const found = await visits(env, ctx);
+    if (!found) return reply({ error: "Cloudflare analytics unavailable" }, 503);
+    const { at, zones } = found.saved;
+    if (pathname === "/sites") return reply({ sites: listSites(zones) });
+    // The display sends its choice each time, so a change shows at once.
+    const chosen = chosenZones(zones, request.headers.get("X-Sites"));
+    return reply({ ...buildSummary(chosen, at, env.TIME_ZONE), stale: found.stale });
+  },
+} satisfies ExportedHandler<Env>;
