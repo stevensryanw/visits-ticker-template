@@ -97,7 +97,13 @@ export default {
     const view = searchParams.get("view");
     if (pathname === "/" && view !== null) {
       if (!isView(view)) return reply({ error: "Unknown view" }, 400);
-      const history = await env.CACHE.get<History>(HISTORY_KEY, "json").catch(() => null);
+      let history = await env.CACHE.get<History>(HISTORY_KEY, "json").catch(() => null);
+      if (!history) {
+        // Don't make a new owner wait for the schedule. The display gives up after 15 seconds, but the work goes on.
+        const loading = updateHistory(env, Date.now());
+        ctx.waitUntil(loading);
+        history = await Promise.race([loading, new Promise<null>((done) => setTimeout(done, 12_000, null))]);
+      }
       const summary = buildHistory(history, view, request.headers.get("X-Sites"), Date.now(), timeZone(request));
       return summary ? reply(summary) : reply({ error: "Still collecting history" }, 503);
     }

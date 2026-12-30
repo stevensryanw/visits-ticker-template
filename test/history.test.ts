@@ -17,6 +17,7 @@ let names: string[] = [];
 let accounts: (name: string) => string = () => "acc";
 let requests = 0;
 let refuse: (day: string, zones: string[]) => string | null = () => null;
+const daysAsked = () => [...new Set(asked.map((a) => a.day))].sort().reverse();
 const load = () => env.CACHE.get<History>(HISTORY_KEY, "json");
 
 beforeEach(async () => {
@@ -51,18 +52,18 @@ afterEach(() => {
 });
 
 describe("updateHistory", () => {
-  it("loads whole UTC days, newest first, a few at a time", async () => {
+  it("loads whole UTC days: the newest 14 at once, then a few at a time", async () => {
     await updateHistory(env, NOW);
-    expect(asked.map((a) => a.day)).toEqual(Array.from({ length: 30 }, (_, i) => date(i + 1)));
+    expect(daysAsked()).toEqual(Array.from({ length: 30 }, (_, i) => date(i + 1)));
     expect((await load())!.days["2026-12-29"]).toEqual({ "a.com": [29, 2], "b.com": [29, 2] });
 
     await env.CACHE.delete(HISTORY_KEY);
     asked = [];
     names = Array.from({ length: 9 }, (_, i) => `s${i}.com`);
     await updateHistory(env, NOW);
-    expect(asked).toHaveLength(6); // 9 sites take 18 of the 120 queries allowed each time
+    expect(daysAsked()).toEqual(Array.from({ length: 14 }, (_, i) => date(i + 1)));
     await updateHistory(env, NOW + 900_000);
-    expect(asked.map((a) => a.day)).toEqual(Array.from({ length: 12 }, (_, i) => date(i + 1)));
+    expect(daysAsked()).toEqual(Array.from({ length: 20 }, (_, i) => date(i + 1))); // 9 sites take 18 of the 120 queries allowed
   });
 
   it("asks nothing more until the next day is over", async () => {
@@ -125,16 +126,20 @@ describe("updateHistory", () => {
   it("leaves room for the display when there are many sites", async () => {
     names = Array.from({ length: 20 }, (_, i) => `s${i}.com`);
     await updateHistory(env, NOW);
-    expect(new Set(asked.map((a) => a.day)).size).toBe(1);
+    expect(daysAsked()).toHaveLength(7);
+    asked = [];
+    await updateHistory(env, NOW + 900_000);
+    expect(daysAsked()).toHaveLength(1);
   });
 
   it("saves the other sites when one can't be read, and keeps trying that one", async () => {
     refuse = (_, zones) => (zones.includes("b.com") ? "not authorized for that zone" : null);
     await updateHistory(env, NOW);
+    await updateHistory(env, NOW + 900_000);
     expect(Object.keys((await load())!.days)).toHaveLength(30);
     expect((await load())!.days["2026-12-29"]).toEqual({ "a.com": [29, 2] });
     refuse = () => null;
-    await updateHistory(env, NOW + 900_000);
+    await updateHistory(env, NOW + 1_800_000);
     expect((await load())!.days["2026-12-29"]).toEqual({ "a.com": [29, 2], "b.com": [29, 2] });
   });
 
@@ -219,9 +224,22 @@ describe("the views", () => {
     expect(asked).toEqual([]);
   });
 
+  it("starts loading as soon as a view is opened, and answers with it", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    names = Array.from({ length: 9 }, (_, i) => `s${i}.com`);
+    const response = await ask("/?view=week");
+    expect(response.status).toBe(200);
+    const body = await response.json<{ have: number; sites: { enough: boolean }[] }>();
+    expect(body.have).toBe(14);
+    expect(body.sites[0]!.enough).toBe(true);
+    expect(Object.keys((await load())!.days)).toHaveLength(14);
+  });
+
   it("needs the key, a real view and some history", async () => {
+    refuse = () => "rate limiter budget depleted";
     expect((await ask("/?view=week", { Authorization: "Bearer wrong" })).status).toBe(401);
     expect((await ask("/?view=year")).status).toBe(400);
+    expect(requests).toBe(0);
     const empty = await ask("/?view=week");
     expect(empty.status).toBe(503);
     expect(await empty.json()).toEqual({ error: "Still collecting history" });

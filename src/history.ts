@@ -7,6 +7,8 @@ const LOAD_DAYS = 30; // Cloudflare keeps at least 31, so older days are only he
 const SETTLE_MS = 3_600_000; // a finished day's numbers can still arrive for a while
 // Leaves most of Cloudflare's 300 queries per 5 minutes to the display. Each site takes 2 for a day.
 const QUERIES_PER_RUN = 120;
+const FIRST_DAYS = 14; // enough for a week and the one before it
+const FIRST_QUERIES = 280;
 const REQUESTS_PER_RUN = 40; // the free plan allows 50, and saving may count
 
 /** Visits and AI requests per site for each finished UTC day. */
@@ -35,17 +37,19 @@ export type LongSummary = {
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const before = (day: string, count: number) => dayOf(Date.parse(day) - count * DAY_MS);
 
-/** Saves finished days, newest first. Each run loads only some of what is missing. */
-export async function updateHistory(env: Env, now: number): Promise<void> {
+/** Saves finished days, newest first. Each run loads only some of what is missing. Null if it failed. */
+export async function updateHistory(env: Env, now: number): Promise<History | null> {
   try {
     const history = (await env.CACHE.get<History>(HISTORY_KEY, "json")) ?? { days: {} };
     const last = dayOf(now - SETTLE_MS - DAY_MS);
-    if (history.checked === last) return;
+    if (history.checked === last) return history;
     if (await loadMissing(env.CF_API_TOKEN, history, last)) history.checked = last;
     for (const day of Object.keys(history.days)) if (day <= before(last, KEEP_DAYS)) delete history.days[day];
     await env.CACHE.put(HISTORY_KEY, JSON.stringify(history));
+    return history;
   } catch (error) {
     console.error("Updating history failed:", error instanceof Error ? error.message : "");
+    return null;
   }
 }
 
@@ -57,24 +61,39 @@ async function loadMissing(token: string, history: History, last: string): Promi
   let queries = 0;
   let requests = 0;
 
-  const load = async (day: string, some: Zone[]) => {
-    const start = Date.parse(day);
-    const found = await fetchVisits(token, some, [{ start: new Date(start).toISOString(), end: new Date(start + DAY_MS).toISOString() }]);
-    history.days[day] = { ...history.days[day], ...Object.fromEntries(found.map((z) => [z.name, [z.days[0]!, z.ai[0]!] as [number, number]])) };
+  const load = async (days: string[], some: Zone[]) => {
+    const times = days.map(Date.parse).map((start) => ({ start: new Date(start).toISOString(), end: new Date(start + DAY_MS).toISOString() }));
+    const found = await fetchVisits(token, some, times);
+    days.forEach((day, i) => {
+      history.days[day] = { ...history.days[day], ...Object.fromEntries(found.map((z) => [z.name, [z.days[i]!, z.ai[i]!] as [number, number]])) };
+    });
   };
+  const requestsFor = (some: Zone[]) => [...Map.groupBy(some, (zone) => zone.accountId).values()].reduce((sum, own) => sum + Math.ceil(own.length / 10), 0);
+
+  // The first time, someone may be waiting, so the newest days are loaded side by side.
+  if (zones.length && !Object.keys(history.days).length) {
+    const count = Math.max(1, Math.min(FIRST_DAYS, Math.floor(FIRST_QUERIES / (2 * zones.length)), Math.floor(REQUESTS_PER_RUN / requestsFor(zones))));
+    queries = 2 * zones.length * count;
+    requests = requestsFor(zones) * count;
+    try {
+      await load(Array.from({ length: count }, (_, i) => before(last, i)), zones);
+    } catch (error) {
+      console.error("Loading the first days failed:", error instanceof Error ? error.message : "");
+      queries = 0; // one at a time below, which shows which day or site is the problem
+    }
+  }
 
   for (let i = 0; i < LOAD_DAYS; i++) {
     const day = before(last, i);
     if (history.oldest && day < history.oldest) break;
     const missing = zones.filter(({ name }) => !unreadable.has(name) && !history.days[day]?.[name]);
     if (!missing.length) continue;
-    const accounts = Map.groupBy(missing, (zone) => zone.accountId);
-    const needed = [...accounts.values()].reduce((sum, some) => sum + Math.ceil(some.length / 10), 0);
+    const needed = requestsFor(missing);
     if (requests && (queries + 2 * missing.length > mostQueries || requests + needed > REQUESTS_PER_RUN)) return false;
     queries += 2 * missing.length;
     requests += needed;
     try {
-      await load(day, missing);
+      await load([day], missing);
     } catch (error) {
       const problem = error instanceof Error ? error.message : "";
       console.error(`Loading ${day} failed:`, problem);
@@ -90,7 +109,7 @@ async function loadMissing(token: string, history: History, last: string): Promi
       // One site may be the problem, so ask for each by itself.
       queries += 2 * missing.length;
       requests += missing.length;
-      const results = await Promise.allSettled(missing.map((zone) => load(day, [zone])));
+      const results = await Promise.allSettled(missing.map((zone) => load([day], [zone])));
       if (results.every(({ status }) => status === "rejected")) return false;
       results.forEach(({ status }, n) => status === "rejected" && unreadable.add(missing[n]!.name));
     }
