@@ -22,9 +22,6 @@
       "DEVICE_KEY": {
         "description": "The device key from step 2 on your ticker's setup page."
       },
-      "TIME_ZONE": {
-        "description": "Your [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), such as `Europe/Paris`."
-      },
       "CACHE": {
         "description": "Keeps the latest numbers for 5 minutes."
       }

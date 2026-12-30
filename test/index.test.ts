@@ -204,6 +204,24 @@ describe("chosen sites", () => {
   });
 });
 
+describe("time zone", () => {
+  const hour = async (headers: Record<string, string>) => {
+    await save(10);
+    const response = await ask("/", { ...KEY, ...headers });
+    expect(response.status).toBe(200);
+    return (await response.json<Summary>()).localHour;
+  };
+
+  it("uses the one chosen on the display", async () => {
+    expect(await hour({ "X-Time-Zone": "Asia/Tokyo" })).toBe(23);
+  });
+
+  it("falls back to UTC without one, or with a wrong one", async () => {
+    expect(await hour({})).toBe(14);
+    expect(await hour({ "X-Time-Zone": "Mars/Base" })).toBe(14);
+  });
+});
+
 describe("other pages", () => {
   it("lists sites only with the key", async () => {
     expect((await ask("/sites")).status).toBe(401);

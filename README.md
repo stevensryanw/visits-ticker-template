@@ -7,4 +7,4 @@ Set it up from the display's setup page: hold one button for 10 seconds and scan
 - `CF_API_TOKEN`: a read-only token (Zone Read and Analytics Read, for all zones).
 - `DEVICE_KEY`: the key made by your display. Requests without it are refused.
 
-`TIME_ZONE` sets the day names and night dimming.
+You choose the websites and time zone on the display's setup page afterwards.

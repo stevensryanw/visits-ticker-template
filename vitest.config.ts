@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { CF_API_TOKEN: "test-token", DEVICE_KEY: "test-key", TIME_ZONE: "UTC" } },
+      miniflare: { bindings: { CF_API_TOKEN: "test-token", DEVICE_KEY: "test-key" } },
     }),
   ],
 });

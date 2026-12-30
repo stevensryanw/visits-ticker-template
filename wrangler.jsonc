@@ -7,7 +7,5 @@
   "preview_urls": false,
   // Wrangler creates this namespace on the first deploy.
   "kv_namespaces": [{ "binding": "CACHE" }],
-  // Used for the day names and night dimming.
-  "vars": { "TIME_ZONE": "UTC" },
   "secrets": { "required": ["CF_API_TOKEN", "DEVICE_KEY"] }
 }

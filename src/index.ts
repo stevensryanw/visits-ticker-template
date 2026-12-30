@@ -27,6 +27,17 @@ const HELLO = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
 <title>Visits ticker</title><body style="font:17px system-ui;max-width:28rem;margin:auto;padding:20px;color-scheme:light dark">
 <h1>Your ticker's Worker is running</h1><p>Copy this page's address into the setup page on your ticker.</p></html>`;
 
+/** The display sends the zone chosen on its setup page, for the day names and night dimming. */
+function timeZone(request: Request): string {
+  const zone = request.headers.get("X-Time-Zone") ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return "UTC";
+  }
+}
+
 function refuse(request: Request): Response {
   if (!request.headers.get("Accept")?.includes("text/html")) return reply({ error: "Wrong key" }, 401);
   return new Response(HELLO, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
@@ -87,6 +98,6 @@ export default {
     if (pathname === "/sites") return reply({ sites: listSites(zones) });
     // The display sends its choice each time, so a change shows at once.
     const chosen = chosenZones(zones, request.headers.get("X-Sites"));
-    return reply({ ...buildSummary(chosen, at, env.TIME_ZONE), stale: found.stale });
+    return reply({ ...buildSummary(chosen, at, timeZone(request)), stale: found.stale });
   },
 } satisfies ExportedHandler<Env>;
