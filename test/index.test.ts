@@ -15,6 +15,8 @@ const ask = (path: string, headers: Record<string, string> = {}, over: Partial<E
   worker.fetch(new Request(`https://ticker.test${path}`, { method, headers }), { ...env, ...over } as Env, ctx);
 const get = (key: string | null = "test-key", method = "GET", over: Partial<Env> = {}) =>
   ask("/", key === null ? {} : { Authorization: `Bearer ${key}` }, over, method);
+const newest = (query: string, daysBefore = 0) =>
+  query.includes(`datetime_lt: "${new Date(Math.floor(Date.now() / 300_000) * 300_000 - daysBefore * 86_400_000).toISOString()}"`);
 const KEY = { Authorization: "Bearer test-key" };
 const saved = (ageSeconds: number): Saved => ({
   at: NOW - ageSeconds * 1000, zones: [{ name: "old.com", days: [0, 0, 0, 0, 0, 1, 2], ai: [0, 0, 0, 0, 0, 0, 4] }, { name: "busy.com", days: [0, 0, 0, 0, 0, 5, 9], ai: [0, 0, 0, 0, 0, 2, 1] }],
@@ -38,9 +40,9 @@ beforeEach(async () => {
       const result = Array.from({ length: zoneCount }, (_, i) => ({ id: `z${i}`, name: `s${i}.com`, account: { id: "a" } }));
       return Response.json({ success: true, result, result_info: { total_pages: 1 } });
     }
-    const { variables } = (await request.json()) as { variables: { zones: string[] } };
-    asked.push(...variables.zones);
-    const zones = variables.zones.map((zoneTag) => ({ zoneTag, w0: [], w1: [], w2: [], w3: [], w4: [], w5: [], w6: [{ sum: { visits: 5 } }], a5: [{ count: 4 }], a6: [{ count: 3 }] }));
+    const { query, variables } = (await request.json()) as { query: string; variables: { zones: string[] } };
+    if (newest(query)) asked.push(...variables.zones);
+    const zones = variables.zones.map((zoneTag) => ({ zoneTag, w: newest(query) ? [{ sum: { visits: 5 } }] : [], a: newest(query) ? [{ count: 3 }] : newest(query, 1) ? [{ count: 4 }] : [] }));
     return Response.json({ data: { viewer: { accounts: [{ zones }] } }, errors: null });
   });
 });
@@ -153,7 +155,9 @@ describe("numbers", () => {
 
   it("says unavailable when it has nothing saved", async () => {
     failFrom = 1;
-    expect((await get()).status).toBe(503);
+    const response = await get();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Listing sites failed: 502" });
   });
 
   it("still answers when reading the saved numbers fails", async () => {

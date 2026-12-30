@@ -43,8 +43,8 @@ function refuse(request: Request): Response {
   return new Response(HELLO, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-/** Numbers up to 5 minutes old, or older ones marked stale, or null. */
-async function visits(env: Env, ctx: ExecutionContext): Promise<{ saved: Saved; stale: boolean } | null> {
+/** Numbers up to 5 minutes old, or older ones marked stale, or what went wrong. */
+async function visits(env: Env, ctx: ExecutionContext): Promise<{ saved: Saved; stale: boolean } | string> {
   const now = Date.now();
   const saved = await env.CACHE.get<Saved>(CACHE_KEY, "json").catch((error: unknown) => {
     console.error("Reading saved numbers failed", error instanceof Error ? error.message : "");
@@ -55,11 +55,11 @@ async function visits(env: Env, ctx: ExecutionContext): Promise<{ saved: Saved; 
   const work = refresh(env, saved, now);
   ctx.waitUntil(work);  // so the numbers are there next time, even if the display stops waiting
   const fresh = await work;
-  if (fresh) return { saved: fresh, stale: false };
-  return saved && { saved, stale: true };
+  if (typeof fresh !== "string") return { saved: fresh, stale: false };
+  return saved ? { saved, stale: true } : fresh;
 }
 
-async function refresh(env: Env, saved: Saved | null, now: number): Promise<Saved | null> {
+async function refresh(env: Env, saved: Saved | null, now: number): Promise<Saved | string> {
   let fresh: Saved;
   try {
     const zones = await listZones(env.CF_API_TOKEN);
@@ -70,8 +70,9 @@ async function refresh(env: Env, saved: Saved | null, now: number): Promise<Save
     const waiting = new Set(zones.filter((zone) => !due.includes(zone)).map(({ name }) => name));
     fresh = { at: now, zones: [...(saved?.zones.filter(({ name }) => waiting.has(name)) ?? []), ...updated] };
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Unknown error");
-    return null;
+    const problem = error instanceof Error ? error.message : "Unknown error";
+    console.error(problem);
+    return problem;
   }
   try {
     await env.CACHE.put(CACHE_KEY, JSON.stringify(fresh));
@@ -93,7 +94,7 @@ export default {
     if (pathname !== "/" && pathname !== "/sites") return reply({ error: "Not found" }, 404);
 
     const found = await visits(env, ctx);
-    if (!found) return reply({ error: "Cloudflare analytics unavailable" }, 503);
+    if (typeof found === "string") return reply({ error: found }, 503);
     const { at, zones } = found.saved;
     if (pathname === "/sites") return reply({ sites: listSites(zones) });
     // The display sends its choice each time, so a change shows at once.

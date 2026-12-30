@@ -17,7 +17,7 @@ function mockFetch(reply: (call: Call) => unknown, status = 200) {
   return calls;
 }
 const graph = (zones: unknown[]) => ({ data: { viewer: { accounts: [{ zones }] } }, errors: null });
-const quiet = (id: string) => ({ zoneTag: id, w0: [], w1: [], w2: [], w3: [], w4: [], w5: [], w6: [] });
+const quiet = (id: string) => ({ zoneTag: id, w: [], a: [] });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -46,28 +46,50 @@ describe("listZones", () => {
 describe("fetchVisits", () => {
   const answerAll = ({ body }: Call) => graph((body!.variables.zones as string[]).map(quiet));
 
-  it("asks for at most 10 zones at a time", async () => {
+  const sizes = (calls: Call[]) => calls.map((c) => (c.body!.variables.zones as string[]).length);
+
+  it("asks for one day of at most 10 zones at a time", async () => {
     const calls = mockFetch(answerAll);
     const zones = Array.from({ length: 12 }, (_, i) => zone(i));
     expect(await fetchVisits("tok", zones, NOW)).toHaveLength(12);
-    expect(calls.map((c) => (c.body!.variables.zones as string[]).length)).toEqual([10, 2]);
+    expect(sizes(calls).sort()).toEqual([...Array(7).fill(10), ...Array(7).fill(2)]);
+    for (const { body } of calls) expect(body!.query.match(/httpRequestsAdaptiveGroups/g)).toHaveLength(2);
   });
 
   it("asks for each account separately", async () => {
     const calls = mockFetch(answerAll);
     await fetchVisits("tok", [zone(1, "a"), zone(2, "b"), zone(3, "a")], NOW);
-    expect(calls.map((c) => [c.body!.variables.account, c.body!.variables.zones])).toEqual([["a", ["z1", "z3"]], ["b", ["z2"]]]);
+    const asked = new Set(calls.map((c) => JSON.stringify([c.body!.variables.account, c.body!.variables.zones])));
+    expect(asked).toEqual(new Set(['["a",["z1","z3"]]', '["b",["z2"]]']));
   });
 
   it("puts each window's visits in order, and zero where there were none", async () => {
-    const calls = mockFetch(() => graph([{ ...quiet("z1"), w5: [{ sum: { visits: 7 } }], w6: [{ sum: { visits: 9 } }], a4: [{ count: 2 }], a6: [{ count: 8 }] }]));
+    const days: Record<string, object> = {
+      "2026-12-27T14:00:00.000Z": { a: [{ count: 2 }] },
+      "2026-12-28T14:00:00.000Z": { w: [{ sum: { visits: 7 } }] },
+      "2026-12-29T14:00:00.000Z": { w: [{ sum: { visits: 9 } }], a: [{ count: 8 }] },
+    };
+    const calls = mockFetch(({ body }) => graph([{ ...quiet("z1"), ...days[/datetime_lt: "([^"]+)"/.exec(body!.query)![1]!] }]));
     expect(await fetchVisits("tok", [zone(1)], NOW)).toEqual([{ name: "s1.com", days: [0, 0, 0, 0, 0, 7, 9], ai: [0, 0, 0, 0, 2, 0, 8] }]);
-    expect(calls[0]!.body!.query).toContain('datetime_lt: "2026-12-29T14:00:00.000Z"');
-    expect(calls[0]!.body!.query).toContain('requestSource: "eyeball"');
-    const ai = calls[0]!.body!.query.split("\n").find((line) => line.includes("a6:"))!;
+    const { query } = calls.find((c) => c.body!.query.includes('datetime_lt: "2026-12-29T14:00:00.000Z"'))!.body!;
+    expect(query).toContain('requestSource: "eyeball"');
+    const ai = query.split("\n").find((line) => line.includes("a: "))!;
     expect(ai).toContain('datetime_geq: "2026-12-28T14:00:00.000Z", datetime_lt: "2026-12-29T14:00:00.000Z"');
     for (const bot of ["GPTBot", "ClaudeBot", "PerplexityBot", "meta-externalagent"]) expect(ai).toContain(`{userAgent_like: "%${bot}%"}`);
     expect(ai).not.toMatch(/googlebot|bingbot/i);
+  });
+
+  it.each([[200], [429]])("asks for fewer zones when Cloudflare says it is too much (status %i)", async (status) => {
+    const tooMuch = "In combination, your request queries too many nodes, zones and accounts. Refer to this page";
+    const calls: number[] = [];
+    vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {
+      const zones = JSON.parse(init.body as string).variables.zones as string[];
+      calls.push(zones.length);
+      if (zones.length > 5) return Response.json({ data: null, errors: [{ message: tooMuch }] }, { status });
+      return Response.json(graph(zones.map(quiet)));
+    });
+    expect(await fetchVisits("tok", Array.from({ length: 10 }, (_, i) => zone(i)), NOW)).toHaveLength(10);
+    expect(calls).toEqual([10, ...Array(14).fill(5)]);
   });
 
   it("throws on any query error, even with some data", async () => {
