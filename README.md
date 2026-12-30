@@ -8,3 +8,7 @@ Set it up from the display's setup page: hold one button for 10 seconds and scan
 - `DEVICE_KEY`: the key made by your display. Requests without it are refused.
 
 You choose the websites and time zone on the display's setup page afterwards.
+
+## License
+
+[MIT](LICENSE)
